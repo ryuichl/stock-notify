@@ -1,7 +1,8 @@
 """
 監控標的與均線的關係，在關鍵時刻建立 GitHub Issue 通知。
 
-監控標的：QQQ、台股大盤加權指數(TAIEX)
+監控標的：QQQ、TQQQ、台股大盤加權指數(TAIEX)、00631L
+`python check_ma200.py page` 產生 _site/index.html 現況頁(GitHub Pages)
 通知時機：
 1. 跌破 200MA（第 1 天）
 2. 連續 1~3 天低於 200MA
@@ -13,6 +14,9 @@
 
 import sys
 import json
+import html
+import os
+from datetime import datetime, timezone, timedelta
 import subprocess
 import yfinance as yf
 import pandas as pd
@@ -22,9 +26,11 @@ import pandas as pd
 ALL_TARGETS = {
     "us": [
         {"ticker": "QQQ", "name": "QQQ", "currency": "$"},
+        {"ticker": "TQQQ", "name": "TQQQ", "currency": "$"},
     ],
     "tw": [
         {"ticker": "^TWII", "name": "台股大盤", "currency": ""},
+        {"ticker": "00631L.TW", "name": "00631L", "currency": ""},
     ],
 }
 
@@ -240,9 +246,67 @@ def check_alerts(status, currency):
     return alerts
 
 
+def pct(close, ma):
+    if ma is None:
+        return '<span class="muted">資料不足</span>'
+    d = (close / ma - 1) * 100
+    return f'<span class="{"up" if d > 0 else "down"}">{d:+.2f}%</span>'
+
+
+def render_page():
+    cards = []
+    for item in [i for group in ALL_TARGETS.values() for i in group]:
+        s = get_status(item["ticker"], item["name"])
+        c = item["currency"]
+        side = "上方" if s["above"] else "下方"
+        rows = "".join(
+            f"<tr><td>{d}</td><td>{c}{cl:,.2f}</td><td>{pct(cl, m)}</td></tr>" for d, cl, m in s["last3"]
+        )
+        cards.append(f"""<section class="card">
+<h2>{html.escape(s['name'])} <small>{html.escape(item['ticker'])}</small></h2>
+<p class="price">{c}{s['close']:,.2f}</p>
+<p class="muted">{s['date']}・連續 {s['streak']} 天在 200MA {side}</p>
+<table>
+<tr><th>200MA</th><td>{c}{s['ma200']:,.2f}</td><td>{pct(s['close'], s['ma200'])}</td></tr>
+<tr><th>2 年線 504MA</th><td>{f"{c}{s['ma504']:,.2f}" if s['ma504'] else "—"}</td><td>{pct(s['close'], s['ma504'])}</td></tr>
+<tr><th>3 年線 756MA</th><td>{f"{c}{s['ma756']:,.2f}" if s['ma756'] else "—"}</td><td>{pct(s['close'], s['ma756'])}</td></tr>
+</table>
+<h3>近三日</h3>
+<table><tr><th>日期</th><th>收盤</th><th>距 200MA</th></tr>{rows}</table>
+</section>""")
+    updated = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+    page = f"""<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stock Notify 現況</title>
+<style>
+:root{{--bg:#f6f7f9;--fg:#1d2330;--card:#fff;--muted:#6b7280;--line:#e5e7eb;--up:#0f8a4b;--down:#c62828}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#111418;--fg:#e6e8eb;--card:#1b1f25;--muted:#9aa3ad;--line:#2c323a;--up:#4cc38a;--down:#ff6b6b}}}}
+body{{margin:0;padding:16px;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif}}
+main{{max-width:960px;margin:auto;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}}
+h1{{max-width:960px;margin:0 auto 4px;font-size:1.4rem}} header p{{max-width:960px;margin:0 auto 16px}}
+.card{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}}
+h2{{margin:0;font-size:1.2rem}} h2 small{{color:var(--muted);font-weight:400;font-size:.8rem}} h3{{font-size:.9rem;margin:16px 0 4px}}
+.price{{font-size:1.8rem;font-weight:600;margin:8px 0 0}} .muted{{color:var(--muted)}}
+table{{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}}
+th,td{{padding:4px 0;border-bottom:1px solid var(--line);text-align:right}} th:first-child,td:first-child{{text-align:left}} th{{font-weight:500;color:var(--muted)}}
+.up{{color:var(--up)}} .down{{color:var(--down)}}
+</style></head><body>
+<header><h1>Stock Notify 現況</h1><p class="muted">更新於 {updated}（台灣時間），每次檢查後自動更新</p></header>
+<main>{"".join(cards)}</main>
+</body></html>"""
+    os.makedirs("_site", exist_ok=True)
+    with open("_site/index.html", "w", encoding="utf-8") as f:
+        f.write(page)
+
+
 def main():
-    # 支援命令列參數: us, tw, all (預設 all)
+    # 支援命令列參數: us, tw, all, page (預設 all)
     market = sys.argv[1] if len(sys.argv) > 1 else "all"
+
+    if market == "page":
+        render_page()
+        return
 
     if market == "all":
         watchlist = [item for group in ALL_TARGETS.values() for item in group]
