@@ -66,8 +66,8 @@ def last_signals(data):
     confirm = (above == above.shift(1)) & (above == above.shift(2)) & (above != above.shift(3))
     confirm.iloc[:3] = False
     events = {
-        "跌破 200MA 3 天確認": confirm & ~above,
-        "站上 200MA 3 天確認": confirm & above,
+        "跌破 200MA": confirm & ~above,
+        "站上 200MA": confirm & above,
         "跌破 2 年線": (close <= data["MA504"]) & (close.shift(1) > data["MA504"]),
         "跌破 3 年線": (close <= data["MA756"]) & (close.shift(1) > data["MA756"]),
     }
@@ -89,7 +89,7 @@ def render_signals(data, trade_item):
                 f"<td>{c}{price:,.2f}</td><td>{pct(now, float(price))}</td></tr>"
             )
     name = html.escape(trade_item["name"])
-    return (f"<h3>上次訊號（{name} 當時價）</h3>"
+    return (f"<h3>上次訊號（{name} 當時價）</h3><p class=\"muted note\">200MA 為連續 3 天確認</p>"
             f"<table><tr><th>訊號</th><th>日期</th><th>{name}</th><th>至今</th></tr>{''.join(rows)}</table>")
 
 
@@ -329,9 +329,9 @@ main{{max-width:960px;margin:auto;display:grid;gap:16px;grid-template-columns:re
 h1{{max-width:960px;margin:0 auto 4px;font-size:1.4rem}} header p{{max-width:960px;margin:0 auto 16px}}
 .card{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}}
 h2{{margin:0;font-size:1.2rem}} h2 small{{color:var(--muted);font-weight:400;font-size:.8rem}} h3{{font-size:.9rem;margin:16px 0 4px}}
-.price{{font-size:1.8rem;font-weight:600;margin:8px 0 0}} .muted{{color:var(--muted)}}
+.price{{font-size:1.8rem;font-weight:600;margin:8px 0 0}} .muted{{color:var(--muted)}} .note{{font-size:.8rem;margin:0 0 4px}}
 table{{width:100%;border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums}}
-th,td{{padding:4px 0;border-bottom:1px solid var(--line);text-align:right}} th:first-child,td:first-child{{text-align:left}} th{{font-weight:500;color:var(--muted)}}
+th,td{{padding:4px 0 4px 8px;white-space:nowrap;border-bottom:1px solid var(--line);text-align:right}} th:first-child,td:first-child{{text-align:left;padding-left:0}} th{{font-weight:500;color:var(--muted)}}
 .up{{color:var(--up)}} .down{{color:var(--down)}}
 </style></head><body>
 <header><h1>Stock Notify 現況</h1><p class="muted">更新於 {updated}（台灣時間），每次檢查後自動更新</p></header>
