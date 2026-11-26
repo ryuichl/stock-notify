@@ -60,18 +60,32 @@ def load_history(ticker):
     return data
 
 
-def last_signals(data):
-    """歷史上每種操作訊號最近一次發生的日期，沒發生過為 None"""
+def signal_masks(data):
+    """跌破 200MA 確認後到站上 200MA 確認前為一輪，2 年線 / 3 年線各只取該輪第一次跌破（買完資金就用完）"""
     close, above = data["Close"], data["above"]
     confirm = (above == above.shift(1)) & (above == above.shift(2)) & (above != above.shift(3))
     confirm.iloc[:3] = False
-    events = {
-        "跌破 200MA": confirm & ~above,
-        "站上 200MA": confirm & above,
-        "跌破 2 年線": (close <= data["MA504"]) & (close.shift(1) > data["MA504"]),
-        "跌破 3 年線": (close <= data["MA756"]) & (close.shift(1) > data["MA756"]),
+    sell, rebuy = confirm & ~above, confirm & above
+    in_round = sell.where(sell | rebuy).ffill().fillna(0).astype(bool)
+    was_in_round = in_round.shift(1, fill_value=False)
+    sell, rebuy = sell & ~was_in_round, rebuy & was_in_round
+    round_id = sell.cumsum()
+
+    def first_in_round(mask):
+        m = mask.fillna(False) & in_round
+        return m & (m.groupby(round_id).cumsum() == 1)
+
+    return {
+        "跌破 200MA": sell,
+        "站上 200MA": rebuy,
+        "跌破 2 年線": first_in_round(close <= data["MA504"]),
+        "跌破 3 年線": first_in_round(close <= data["MA756"]),
     }
-    return [(label, mask[mask].index[-1] if mask.any() else None) for label, mask in events.items()]
+
+
+def last_signals(data):
+    """歷史上每種操作訊號最近一次發生的日期，沒發生過為 None"""
+    return [(label, mask[mask].index[-1] if mask.any() else None) for label, mask in signal_masks(data).items()]
 
 
 def render_signals(data, trade_item):
@@ -95,7 +109,9 @@ def render_signals(data, trade_item):
 
 def get_status(ticker, name):
     """下載資料並計算 200MA / 504MA / 756MA 狀態"""
-    recent = load_history(ticker).tail(10).copy()
+    data = load_history(ticker)
+    signals = signal_masks(data)
+    recent = data.tail(10).copy()
 
     today = recent.iloc[-1]
     today_above = bool(today["above"])
@@ -134,6 +150,8 @@ def get_status(ticker, name):
         "ma504": today_ma504,
         "ma756": today_ma756,
         "yesterday_close": float(yesterday["Close"]),
+        "buy504": bool(signals["跌破 2 年線"].iloc[-1]),
+        "buy756": bool(signals["跌破 3 年線"].iloc[-1]),
         "last3": [
             (pd.Timestamp(d).strftime("%Y-%m-%d"), float(r["Close"]), float(r["MA200"]))
             for d, r in recent.tail(3).iterrows()
@@ -240,7 +258,7 @@ def check_alerts(status, currency):
     if status["ma504"] is not None:
         today_below_504 = status["close"] <= status["ma504"]
         yesterday_below_504 = status["yesterday_close"] <= status["ma504"]
-        if today_below_504 and not yesterday_below_504:
+        if status["buy504"]:
             diff_504 = (status["close"] / status["ma504"] - 1) * 100
             alerts.append({
                 "title": f"🔻 {name} 跌破 2 年線 504MA ({status['date']})",
@@ -263,7 +281,7 @@ def check_alerts(status, currency):
     if status["ma756"] is not None:
         today_below_756 = status["close"] <= status["ma756"]
         yesterday_below_756 = status["yesterday_close"] <= status["ma756"]
-        if today_below_756 and not yesterday_below_756:
+        if status["buy756"]:
             diff_756 = (status["close"] / status["ma756"] - 1) * 100
             alerts.append({
                 "title": f"⬇️ {name} 跌破 3 年線 756MA ({status['date']})",
