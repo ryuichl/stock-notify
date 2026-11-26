@@ -1,7 +1,7 @@
 """
 監控標的與均線的關係，在關鍵時刻建立 GitHub Issue 通知。
 
-監控標的：QQQ、TQQQ、台股大盤加權指數(TAIEX)、00631L
+監控標的：QQQ、TQQQ、台股大盤加權指數(TAIEX)、0050、00631L
 `python check_ma200.py page` 產生 _site/index.html 現況頁(GitHub Pages)
 通知時機：
 1. 跌破 200MA（第 1 天）
@@ -30,6 +30,7 @@ ALL_TARGETS = {
     ],
     "tw": [
         {"ticker": "^TWII", "name": "台股大盤", "currency": ""},
+        {"ticker": "0050.TW", "name": "0050", "currency": ""},
         {"ticker": "00631L.TW", "name": "00631L", "currency": ""},
     ],
 }
