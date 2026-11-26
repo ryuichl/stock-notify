@@ -18,6 +18,7 @@ import html
 import os
 from datetime import datetime, timezone, timedelta
 import subprocess
+from functools import lru_cache
 import yfinance as yf
 import pandas as pd
 
@@ -25,11 +26,11 @@ import pandas as pd
 # ── 監控清單 ──────────────────────────────────────────────
 ALL_TARGETS = {
     "us": [
-        {"ticker": "QQQ", "name": "QQQ", "currency": "$"},
+        {"ticker": "QQQ", "name": "QQQ", "currency": "$", "trade": "TQQQ"},
         {"ticker": "TQQQ", "name": "TQQQ", "currency": "$"},
     ],
     "tw": [
-        {"ticker": "^TWII", "name": "台股大盤", "currency": ""},
+        {"ticker": "^TWII", "name": "台股大盤", "currency": "", "trade": "00631L.TW"},
         {"ticker": "0050.TW", "name": "0050", "currency": ""},
         {"ticker": "00631L.TW", "name": "00631L", "currency": ""},
     ],
@@ -44,8 +45,8 @@ def fill_recent(ticker, close):
     return close.dropna().combine_first(recent)
 
 
-def get_status(ticker, name):
-    """下載資料並計算 200MA / 504MA / 756MA 狀態"""
+@lru_cache
+def load_history(ticker):
     data = yf.download(ticker, period="5y", progress=False)
     if isinstance(data.columns, pd.MultiIndex):
         data.columns = data.columns.get_level_values(0)
@@ -56,8 +57,45 @@ def get_status(ticker, name):
     data["MA756"] = data["Close"].rolling(756).mean()
     data.dropna(subset=["MA200"], inplace=True)
     data["above"] = data["Close"] > data["MA200"]
+    return data
 
-    recent = data.tail(10).copy()
+
+def last_signals(data):
+    """歷史上每種操作訊號最近一次發生的日期，沒發生過為 None"""
+    close, above = data["Close"], data["above"]
+    confirm = (above == above.shift(1)) & (above == above.shift(2)) & (above != above.shift(3))
+    confirm.iloc[:3] = False
+    events = {
+        "跌破 200MA 3 天確認": confirm & ~above,
+        "站上 200MA 3 天確認": confirm & above,
+        "跌破 2 年線": (close <= data["MA504"]) & (close.shift(1) > data["MA504"]),
+        "跌破 3 年線": (close <= data["MA756"]) & (close.shift(1) > data["MA756"]),
+    }
+    return [(label, mask[mask].index[-1] if mask.any() else None) for label, mask in events.items()]
+
+
+def render_signals(data, trade_item):
+    trade = load_history(trade_item["ticker"])["Close"]
+    now = float(trade.iloc[-1])
+    c = trade_item["currency"]
+    rows = []
+    for label, date in last_signals(data):
+        price = trade.asof(date) if date is not None else None
+        if price is None or pd.isna(price):
+            rows.append(f"<tr><td>{label}</td><td>—</td><td>—</td><td>—</td></tr>")
+        else:
+            rows.append(
+                f"<tr><td>{label}</td><td>{pd.Timestamp(date):%Y-%m-%d}</td>"
+                f"<td>{c}{price:,.2f}</td><td>{pct(now, float(price))}</td></tr>"
+            )
+    name = html.escape(trade_item["name"])
+    return (f"<h3>上次訊號（{name} 當時價）</h3>"
+            f"<table><tr><th>訊號</th><th>日期</th><th>{name}</th><th>至今</th></tr>{''.join(rows)}</table>")
+
+
+def get_status(ticker, name):
+    """下載資料並計算 200MA / 504MA / 756MA 狀態"""
+    recent = load_history(ticker).tail(10).copy()
 
     today = recent.iloc[-1]
     today_above = bool(today["above"])
@@ -255,8 +293,10 @@ def pct(close, ma):
 
 
 def render_page():
+    items = [i for group in ALL_TARGETS.values() for i in group]
+    by_ticker = {i["ticker"]: i for i in items}
     cards = []
-    for item in [i for group in ALL_TARGETS.values() for i in group]:
+    for item in items:
         s = get_status(item["ticker"], item["name"])
         c = item["currency"]
         side = "上方" if s["above"] else "下方"
@@ -274,6 +314,7 @@ def render_page():
 </table>
 <h3>近三日</h3>
 <table><tr><th>日期</th><th>收盤</th><th>距 200MA</th></tr>{rows}</table>
+{render_signals(load_history(item["ticker"]), by_ticker[item["trade"]]) if "trade" in item else ""}
 </section>""")
     updated = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
     page = f"""<!doctype html>
