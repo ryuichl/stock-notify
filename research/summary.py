@@ -21,6 +21,7 @@ def market_curves(mkt):
                "TQQQ 持有": hold(rl)}
     else:
         out = {"0050 持有": hold(ru), "00631L 持有": hold(rl)}
+    out["跌破換現金"] = S.simulate(st, S.STRATS["A 只做 200MA"], *args)
     out["分層抄底（現行）"] = S.simulate(st, S.STRATS["B 現行(分層槓桿50/50)"], *args)
     out["跌破換原型"] = S.simulate(st, S.STRATS["G 跌破200MA改抱1x"], *args)
     out["各半混合"] = split_on_sell(st, *args)
