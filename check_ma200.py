@@ -10,6 +10,7 @@
 4. 連續 1~3 天高於 200MA
 5. 跌破 2 年線 (504MA) — 金字塔買入訊號
 6. 跌破 3 年線 (756MA) — 金字塔加碼訊號
+7. QQQ 提前買回（5A）：跌破 200MA 期間「20 日波動 < 25% 且收盤 > 50MA」連續 3 天成立 / 不成立（見 research/README.md）
 """
 
 import sys
@@ -26,7 +27,7 @@ import pandas as pd
 # ── 監控清單 ──────────────────────────────────────────────
 ALL_TARGETS = {
     "us": [
-        {"ticker": "QQQ", "name": "QQQ", "currency": "$", "trade": "TQQQ"},
+        {"ticker": "QQQ", "name": "QQQ", "currency": "$", "trade": "TQQQ", "early": True},
         {"ticker": "TQQQ", "name": "TQQQ", "currency": "$"},
     ],
     "tw": [
@@ -52,15 +53,27 @@ def load_history(ticker):
         data.columns = data.columns.get_level_values(0)
     data = fill_recent(ticker, data["Close"]).to_frame("Close")
 
+    data["MA50"] = data["Close"].rolling(50).mean()
     data["MA200"] = data["Close"].rolling(200).mean()
     data["MA504"] = data["Close"].rolling(504).mean()
     data["MA756"] = data["Close"].rolling(756).mean()
+    data["VOL20"] = data["Close"].pct_change().rolling(20).std() * 252 ** 0.5
     data.dropna(subset=["MA200"], inplace=True)
     data["above"] = data["Close"] > data["MA200"]
     return data
 
 
-def signal_masks(data):
+def confirmed(cond, days=3):
+    """條件連續 days 天成立才轉 True、連續 days 天不成立才轉 False"""
+    run = cond.groupby((cond != cond.shift()).cumsum()).cumcount() + 1
+    st = pd.Series(pd.NA, index=cond.index, dtype="object")
+    st[(run == days) & cond] = True
+    st[(run == days) & ~cond] = False
+    st.iloc[0] = bool(cond.iloc[0])
+    return st.ffill().astype(bool)
+
+
+def signal_masks(data, early=False):
     """跌破 200MA 確認後到站上 200MA 確認前為一輪，2 年線 / 3 年線各只取該輪第一次跌破（買完資金就用完）"""
     close, above = data["Close"], data["above"]
     confirm = (above == above.shift(1)) & (above == above.shift(2)) & (above != above.shift(3))
@@ -75,25 +88,33 @@ def signal_masks(data):
         m = mask.fillna(False) & in_round
         return m & (m.groupby(round_id).cumsum() == 1)
 
-    return {
+    masks = {
         "跌破 200MA": sell,
         "站上 200MA": rebuy,
         "跌破 2 年線": first_in_round(close <= data["MA504"]),
         "跌破 3 年線": first_in_round(close <= data["MA756"]),
     }
+    if early:
+        # 跌破確認當下條件已成立時，當天就是提前買回（等於續抱槓桿）
+        on = in_round & confirmed((data["VOL20"] < 0.25) & (close > data["MA50"]))
+        prev = on.shift(1, fill_value=False)
+        masks["提前買回"] = on & ~prev
+        masks["取消提前買回"] = ~on & prev & in_round
+    return masks
 
 
-def last_signals(data):
+def last_signals(data, early=False):
     """歷史上每種操作訊號最近一次發生的日期，沒發生過為 None"""
-    return [(label, mask[mask].index[-1] if mask.any() else None) for label, mask in signal_masks(data).items()]
+    return [(label, mask[mask].index[-1] if mask.any() else None)
+            for label, mask in signal_masks(data, early).items()]
 
 
-def render_signals(data, trade_item):
+def render_signals(data, trade_item, early=False):
     trade = load_history(trade_item["ticker"])["Close"]
     now = float(trade.iloc[-1])
     c = trade_item["currency"]
     rows = []
-    for label, date in last_signals(data):
+    for label, date in last_signals(data, early):
         price = trade.asof(date) if date is not None else None
         if price is None or pd.isna(price):
             rows.append(f"<tr><td>{label}</td><td>—</td><td>—</td><td>—</td></tr>")
@@ -107,10 +128,10 @@ def render_signals(data, trade_item):
             f"<table><tr><th>訊號</th><th>日期</th><th>{name}</th><th>至今</th></tr>{''.join(rows)}</table>")
 
 
-def get_status(ticker, name):
+def get_status(ticker, name, early=False):
     """下載資料並計算 200MA / 504MA / 756MA 狀態"""
     data = load_history(ticker)
-    signals = signal_masks(data)
+    signals = signal_masks(data, early)
     recent = data.tail(10).copy()
 
     today = recent.iloc[-1]
@@ -152,6 +173,10 @@ def get_status(ticker, name):
         "yesterday_close": float(yesterday["Close"]),
         "buy504": bool(signals["跌破 2 年線"].iloc[-1]),
         "buy756": bool(signals["跌破 3 年線"].iloc[-1]),
+        "early_buy": early and bool(signals["提前買回"].iloc[-1]),
+        "early_cancel": early and bool(signals["取消提前買回"].iloc[-1]),
+        "ma50": float(today["MA50"]),
+        "vol20": float(today["VOL20"]),
         "last3": [
             (pd.Timestamp(d).strftime("%Y-%m-%d"), float(r["Close"]), float(r["MA200"]))
             for d, r in recent.tail(3).iterrows()
@@ -300,6 +325,26 @@ def check_alerts(status, currency):
                 "extra_rows": f"| 3 年線 (756MA) | {currency}{status['ma756']:.2f} |\n| 距 3 年線 | {diff_756:+.2f}% |",
             })
 
+    # 7. 提前買回（5A）
+    early_rows = (f"| 50 日均線 | {currency}{status['ma50']:.2f} |\n"
+                  f"| 20 日年化波動 | {status['vol20'] * 100:.1f}%（門檻 25%） |")
+    if status["early_buy"]:
+        alerts.append({
+            "title": f"🚀 {name} 提前買回 ({status['date']})",
+            "emoji": "🚀",
+            "event": "跌破 200MA 期間，20 日波動 < 25% 且站上 50MA 連續 3 天",
+            "action": "提前買回訊號！原型換回槓桿（若今天剛確認跌破 200MA，則續抱槓桿不換）",
+            "extra_rows": early_rows,
+        })
+    if status["early_cancel"]:
+        alerts.append({
+            "title": f"↩️ {name} 取消提前買回 ({status['date']})",
+            "emoji": "↩️",
+            "event": "提前買回條件連續 3 天不成立",
+            "action": "槓桿換回原型",
+            "extra_rows": early_rows,
+        })
+
     return alerts
 
 
@@ -315,7 +360,8 @@ def render_page():
     by_ticker = {i["ticker"]: i for i in items}
     cards = []
     for item in items:
-        s = get_status(item["ticker"], item["name"])
+        early = item.get("early", False)
+        s = get_status(item["ticker"], item["name"], early)
         c = item["currency"]
         side = "上方" if s["above"] else "下方"
         rows = "".join(
@@ -332,7 +378,7 @@ def render_page():
 </table>
 <h3>近三日</h3>
 <table><tr><th>日期</th><th>收盤</th><th>距 200MA</th></tr>{rows}</table>
-{render_signals(load_history(item["ticker"]), by_ticker[item["trade"]]) if "trade" in item else ""}
+{render_signals(load_history(item["ticker"]), by_ticker[item["trade"]], early) if "trade" in item else ""}
 </section>""")
     updated = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
     page = f"""<!doctype html>
@@ -385,7 +431,7 @@ def main():
         print(f"  檢查 {name} ({ticker})")
         print(f"{'='*50}")
 
-        status = get_status(ticker, name)
+        status = get_status(ticker, name, item.get("early", False))
 
         print(f"  日期: {status['date']}")
         print(f"  收盤: {currency}{status['close']:.2f}")
