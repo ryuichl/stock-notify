@@ -40,12 +40,35 @@ ALL_TARGETS = {
 }
 
 
+def twse_quote(ticker):
+    """證交所 MIS 即時報價 → (交易日, 價格)；盤中兩筆成交之間 z 為 "-"，改用最佳買賣價中間價"""
+    code = "t00" if ticker == "^TWII" else ticker.removesuffix(".TW")
+    url = f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_{code}.tw&json=1&delay=0"
+    with urllib.request.urlopen(url, timeout=10) as r:
+        m = json.load(r)["msgArray"][0]
+    if m.get("z", "-") != "-":
+        price = float(m["z"])
+    else:
+        quotes = [float(q.split("_")[0]) for q in (m.get("b"), m.get("a")) if q and q.split("_")[0]]
+        price = sum(quotes) / len(quotes)
+    return pd.Timestamp(m["d"]), price
+
+
 def fill_recent(ticker, close):
-    """Yahoo 日線最近幾天常是 NaN 或整列缺漏：用小時線補，最後一天用即時價(收盤後即收盤價)"""
+    """Yahoo 日線最近幾天常是 NaN 或整列缺漏：用小時線補；最後一天用即時價(台股證交所、美股 Yahoo，收盤後即收盤價)"""
     hourly = yf.download(ticker, period="5d", interval="1h", progress=False)["Close"].squeeze().dropna()
     recent = hourly.groupby(hourly.index.tz_localize(None).normalize()).last()
-    recent.iloc[-1] = yf.Ticker(ticker).fast_info["lastPrice"]
-    return close.dropna().combine_first(recent)
+    day, price = recent.index[-1], None
+    if ticker == "^TWII" or ticker.endswith(".TW"):
+        try:
+            day, price = twse_quote(ticker)
+        except Exception as e:
+            print(f"  {ticker} 證交所報價失敗，改用 Yahoo: {e!r}")
+    if price is None:
+        price = yf.Ticker(ticker).fast_info["lastPrice"]
+    out = close.dropna().combine_first(recent)
+    out.loc[day] = price
+    return out.sort_index()
 
 
 @lru_cache
