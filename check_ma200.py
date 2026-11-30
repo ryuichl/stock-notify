@@ -330,11 +330,12 @@ def pct(close, ma):
     return f'<span class="{"up" if d > 0 else "down"}">{d:+.2f}%</span>'
 
 
-def gap(close, level):
+def gap(close, level, of=None):
     if level is None or pd.isna(level):
         return '<span class="muted">資料不足</span>'
     d = (level / close - 1) * 100
-    return f'<span class="{"up" if d > 0 else "down"}">{d:+.1f}%</span>'
+    live = f' data-level="{float(level)}" data-of="{html.escape(of)}"' if of else ""
+    return f'<span class="{"up" if d > 0 else "down"}"{live}>{d:+.1f}%</span>'
 
 
 def fmt_date(d):
@@ -345,7 +346,7 @@ CHART_LINES = [("Close", "收盤", "--s-close"), ("MA50", "50MA", "--s1"), ("MA2
                ("MA504", "2 年線", "--s3"), ("MA756", "3 年線", "--s4")]
 
 
-def render_chart(data, in_round, early, c, days=250):
+def render_chart(data, in_round, early, c, of, days=250):
     d = data.tail(days)
     lines = [l for l in CHART_LINES if l[0] != "MA50" or early]
     vals = d[[l[0] for l in lines]]
@@ -366,13 +367,14 @@ def render_chart(data, in_round, early, c, days=250):
         i += 1
     for col, _, var in lines:
         pts = " ".join(f"{x(k):.1f},{y(v):.1f}" for k, v in enumerate(d[col]) if pd.notna(v))
-        svg.append(f'<polyline points="{pts}" fill="none" stroke="var({var})" '
+        svg.append(f'<polyline data-col="{col}" points="{pts}" fill="none" stroke="var({var})" '
                    f'stroke-width="{2 if col == "Close" else 1.5}" vector-effect="non-scaling-stroke"/>')
     series = {col: [None if pd.isna(v) else round(float(v), 2) for v in d[col]] for col, _, _ in lines}
-    payload = json.dumps({"dates": [f"{t:%Y-%m-%d}" for t in d.index], "c": c, "s": series})
+    payload = json.dumps({"dates": [f"{t:%Y-%m-%d}" for t in d.index], "c": c, "s": series,
+                          "lo": lo, "hi": hi, "H": H})
     legend = "".join(f'<span><i style="background:var({var})"></i>{label} <b data-k="{col}"></b></span>'
                      for col, label, var in lines)
-    return f"""<div class="chart">
+    return f"""<div class="chart" data-of="{html.escape(of)}">
 <div class="legend"><span class="muted" data-k="date"></span>{legend}</div>
 <svg viewBox="0 0 {W} {H}" preserveAspectRatio="none" role="img" aria-label="近一年收盤與均線">
 {''.join(svg)}<line class="cross" x1="0" x2="0" y1="0" y2="{H}" visibility="hidden"/></svg>
@@ -420,10 +422,10 @@ def render_market(item, by_ticker):
 
     rows = []
     if now:
-        rows.append(("站上 200MA", f"{c}{today['MA200']:,.2f}", gap(close, today["MA200"]),
+        rows.append(("站上 200MA", f"{c}{today['MA200']:,.2f}", gap(close, today["MA200"], item["ticker"]),
                      f"換回 {lev['name']}"))
     else:
-        rows.append(("跌破 200MA", f"{c}{today['MA200']:,.2f}", gap(close, today["MA200"]),
+        rows.append(("跌破 200MA", f"{c}{today['MA200']:,.2f}", gap(close, today["MA200"], item["ticker"]),
                      f"換成 {base['name']}" if early else "賣成現金"))
     if early:
         vol = float(today["VOL20"])
@@ -431,14 +433,14 @@ def render_market(item, by_ticker):
         if early_on:
             rows.append(("取消提前買回", cond, "—", f"換回 {base['name']}"))
         else:
-            rows.append(("提前買回", cond, gap(close, today["MA50"]),
+            rows.append(("提前買回", cond, gap(close, today["MA50"], item["ticker"]),
                          f"換回 {lev['name']}" + ("" if now else "（僅跌破期間）")))
     for k, col, act in (("跌破 2 年線", "MA504", "金字塔第一層"), ("跌破 3 年線", "MA756", "金字塔加碼")):
         if hit(k):
             rows.append((k, f"本輪 {fmt_date(last[k])} 已觸發", "✓", act))
         else:
             lvl = today[col]
-            rows.append((k, f"{c}{lvl:,.2f}" if pd.notna(lvl) else "—", gap(close, lvl),
+            rows.append((k, f"{c}{lvl:,.2f}" if pd.notna(lvl) else "—", gap(close, lvl, item["ticker"]),
                          act + ("" if now else "（僅跌破期間）")))
     next_rows = "".join(f"<tr><td>{a}</td><td>{b}</td><td>{g}</td><td class=\"muted\">{act}</td></tr>"
                         for a, b, g, act in rows)
@@ -457,8 +459,9 @@ def render_market(item, by_ticker):
     quotes = []
     for q in ([item] + [x for x in (base, lev) if x is not item]):
         px = load_history(q["ticker"])["Close"]
-        quotes.append(f"<span><b>{html.escape(q['name'])}</b> {q['currency']}{px.iloc[-1]:,.2f} "
-                      f"{pct(float(px.iloc[-1]), float(px.iloc[-2]))}</span>")
+        quotes.append(f"<span data-q=\"{html.escape(q['ticker'])}\" data-c=\"{q['currency']}\"><b>{html.escape(q['name'])}</b> "
+                      f"<span class=\"p\">{q['currency']}{px.iloc[-1]:,.2f}</span> "
+                      f"<span class=\"c\">{pct(float(px.iloc[-1]), float(px.iloc[-2]))}</span></span>")
 
     return f"""<section class="card">
 <div class="head"><h2>{html.escape(item['market'])}</h2><span class="muted">{html.escape(item['strategy'])}・{data.index[-1]:%Y-%m-%d}</span></div>
@@ -467,10 +470,11 @@ def render_market(item, by_ticker):
 <p class="muted">{why}{f"（本輪自 {fmt_date(start)} 起）" if now else ""}</p>
 {banner}
 <div class="quotes">{''.join(quotes)}</div>
+<p class="live muted" data-live="{html.escape(item['ticker'])}">即時報價載入中…</p>
 <h3>下一個訊號（{html.escape(item['name'])} 距離）</h3>
 <table><tr><th>訊號</th><th>條件</th><th>距離</th><th>動作</th></tr>{next_rows}</table>
 <h3>近一年走勢</h3>
-{render_chart(data, in_round, early, c)}
+{render_chart(data, in_round, early, c, item["ticker"])}
 <h3>上次訊號（{html.escape(lev['name'])} 當時價）</h3>
 <table><tr><th>訊號</th><th>日期</th><th>{html.escape(lev['name'])}</th><th>至今</th></tr>{''.join(hist)}</table>
 </section>"""
@@ -492,6 +496,7 @@ h2{margin:0;font-size:1.2rem} h3{font-size:.9rem;margin:20px 0 6px}
 .label{margin:12px 0 0;font-size:.8rem} .hold{font-size:1.8rem;font-weight:650;margin:2px 0}
 p{margin:0} .muted{color:var(--muted)}
 .banner{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--banner);font-weight:500}
+.live{font-size:.8rem;margin-top:4px}
 .quotes{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:12px;font-size:.9rem;font-variant-numeric:tabular-nums}
 table{width:100%;border-collapse:collapse;font-size:.88rem;font-variant-numeric:tabular-nums}
 th,td{padding:5px 0 5px 8px;border-bottom:1px solid var(--line);text-align:right}
@@ -522,7 +527,48 @@ document.querySelectorAll('.chart').forEach(el => {
   });
   svg.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); show(n - 1); });
   show(n - 1);
+  el.setLast = (v, day) => {
+    if (day !== d.dates[n - 1]) return;
+    d.s.Close[n - 1] = Math.round(v * 100) / 100;
+    const line = el.querySelector('[data-col=Close]'), pts = line.getAttribute('points').split(' ');
+    const y = Math.max(0, Math.min(d.H, (d.hi - v) / (d.hi - d.lo) * d.H));
+    pts[pts.length - 1] = `1000,${y.toFixed(1)}`;
+    line.setAttribute('points', pts.join(' '));
+    show(n - 1);
+  };
 });
+
+const QUOTE_URL = 'https://stock-notify-quote.roylin-ee1.workers.dev/';
+const money = (c, v) => c + v.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const signed = (v, digits) => `<span class="${v > 0 ? 'up' : 'down'}">${v > 0 ? '+' : ''}${v.toFixed(digits)}%</span>`;
+async function live() {
+  let d;
+  try { d = await (await fetch(QUOTE_URL, {cache: 'no-store'})).json(); }
+  catch { document.querySelectorAll('[data-live]').forEach(el => el.textContent = '即時報價取得失敗，顯示排程更新時的價格'); return; }
+  document.querySelectorAll('[data-q]').forEach(el => {
+    const q = d[el.dataset.q]; if (!q) return;
+    el.querySelector('.p').textContent = money(el.dataset.c, q.price);
+    el.querySelector('.c').innerHTML = signed((q.price / q.prev - 1) * 100, 2);
+  });
+  document.querySelectorAll('[data-level]').forEach(el => {
+    const q = d[el.dataset.of]; if (!q) return;
+    const g = (el.dataset.level / q.price - 1) * 100;
+    el.className = g > 0 ? 'up' : 'down'; el.textContent = `${g > 0 ? '+' : ''}${g.toFixed(1)}%`;
+  });
+  const tz = t => t.endsWith('.TW') || t === '^TWII' ? 'Asia/Taipei' : 'America/New_York';
+  document.querySelectorAll('.chart').forEach(el => {
+    const q = d[el.dataset.of];
+    if (q && el.setLast) el.setLast(q.price, new Date(q.time).toLocaleDateString('sv-SE', {timeZone: tz(el.dataset.of)}));
+  });
+  document.querySelectorAll('[data-live]').forEach(el => {
+    const q = d[el.dataset.live]; if (!q) return;
+    const t = new Date(q.time).toLocaleString('zh-TW', {timeZone: 'Asia/Taipei', hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'});
+    el.textContent = `即時報價 ${t}（台灣時間）・來源 ${q.source === 'twse' ? '證交所' : 'Yahoo'}${q.source === 'yahoo' && el.dataset.live !== 'QQQ' ? '（證交所暫時連不上，可能延遲）' : ''}・每 30 秒更新`;
+  });
+}
+live();
+setInterval(() => { if (!document.hidden) live(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) live(); });
 """
 
 
@@ -536,7 +582,7 @@ def render_page():
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Stock Notify 現況</title>
 <style>{PAGE_CSS}</style></head><body>
-<header><h1>Stock Notify 現況</h1><p class="muted">更新於 {updated}（台灣時間），每次檢查後自動更新・200MA 為連續 3 天確認</p></header>
+<header><h1>Stock Notify 現況</h1><p class="muted">更新於 {updated}（台灣時間），均線與部位於每次檢查後更新，報價與距離即時更新・200MA 為連續 3 天確認</p></header>
 <main>{cards}</main>
 <script>{PAGE_JS}</script>
 </body></html>"""
