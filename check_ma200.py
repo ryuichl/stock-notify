@@ -456,20 +456,25 @@ def render_market(item, by_ticker):
             hist.append(f"<tr><td>{label}</td><td>{fmt_date(date)}</td><td>{lev['currency']}{price:,.2f}</td>"
                         f"<td>{pct(t_now, float(price))}</td></tr>")
 
-    quotes = []
-    for q in ([item] + [x for x in (base, lev) if x is not item]):
+    def quote(q, tag="span", big=False):
         px = load_history(q["ticker"])["Close"]
-        quotes.append(f"<span data-q=\"{html.escape(q['ticker'])}\" data-c=\"{q['currency']}\"><b>{html.escape(q['name'])}</b> "
-                      f"<span class=\"p\">{q['currency']}{px.iloc[-1]:,.2f}</span> "
-                      f"<span class=\"c\">{pct(float(px.iloc[-1]), float(px.iloc[-2]))}</span></span>")
+        cls = ' class="price-big"' if big else ""
+        return (f"<{tag}{cls} data-q=\"{html.escape(q['ticker'])}\" data-c=\"{q['currency']}\">"
+                + ("" if big else f"<b>{html.escape(q['name'])}</b> ")
+                + f"<span class=\"p\">{q['currency']}{px.iloc[-1]:,.2f}</span> "
+                f"<span class=\"c\">{pct(float(px.iloc[-1]), float(px.iloc[-2]))}</span></{tag}>")
+
+    quotes = "".join(quote(x) for x in (base, lev) if x is not item)
 
     return f"""<section class="card">
 <div class="head"><h2>{html.escape(item['market'])}</h2><span class="muted">{html.escape(item['strategy'])}・{data.index[-1]:%Y-%m-%d}</span></div>
-<p class="label muted">目前部位</p>
-<p class="hold">{hold}</p>
+<div class="stats">
+<div><p class="label muted">目前部位</p><p class="hold">{hold}</p></div>
+<div><p class="label muted">{html.escape(item['name'])} 即時</p>{quote(item, "p", big=True)}</div>
+</div>
 <p class="muted">{why}{f"（本輪自 {fmt_date(start)} 起）" if now else ""}</p>
 {banner}
-<div class="quotes">{''.join(quotes)}</div>
+<div class="quotes">{quotes}</div>
 <p class="live muted" data-live="{html.escape(item['ticker'])}">即時報價載入中…</p>
 <h3>下一個訊號（{html.escape(item['name'])} 距離）</h3>
 <table><tr><th>訊號</th><th>條件</th><th>距離</th><th>動作</th></tr>{next_rows}</table>
@@ -494,6 +499,10 @@ h1{margin:0 0 4px;font-size:1.4rem} header p{margin:0 0 16px}
 .head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
 h2{margin:0;font-size:1.2rem} h3{font-size:.9rem;margin:20px 0 6px}
 .label{margin:12px 0 0;font-size:.8rem} .hold{font-size:1.8rem;font-weight:650;margin:2px 0}
+.stats{display:flex;flex-wrap:wrap;gap:0 40px}
+.price-big{margin:2px 0;font-variant-numeric:tabular-nums} .price-big .p{font-size:1.8rem;font-weight:650}
+.price-big .c{font-size:1.1rem;font-weight:600;margin-left:4px}
+.flash{animation:flash 1.2s ease-out} @keyframes flash{from{background:var(--banner)}to{background:transparent}}
 p{margin:0} .muted{color:var(--muted)}
 .banner{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--banner);font-weight:500}
 .live{font-size:.8rem;margin-top:4px}
@@ -547,7 +556,11 @@ async function live() {
   catch { document.querySelectorAll('[data-live]').forEach(el => el.textContent = '即時報價取得失敗，顯示排程更新時的價格'); return; }
   document.querySelectorAll('[data-q]').forEach(el => {
     const q = d[el.dataset.q]; if (!q) return;
-    el.querySelector('.p').textContent = money(el.dataset.c, q.price);
+    const p = el.querySelector('.p'), text = money(el.dataset.c, q.price);
+    if (p.textContent !== text && el.classList.contains('price-big')) {
+      p.classList.remove('flash'); void p.offsetWidth; p.classList.add('flash');
+    }
+    p.textContent = text;
     el.querySelector('.c').innerHTML = signed((q.price / q.prev - 1) * 100, 2);
   });
   document.querySelectorAll('[data-level]').forEach(el => {
