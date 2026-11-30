@@ -1,7 +1,7 @@
 """
 監控標的與均線的關係，在關鍵時刻以 Slack 私訊通知（SLACK_BOT_TOKEN / SLACK_CHANNEL）。
 
-監控標的：QQQ、TQQQ、台股大盤加權指數(TAIEX)、0050、00631L
+通知標的：QQQ、台股大盤加權指數(TAIEX)（TQQQ、0050、00631L 只在現況頁顯示報價）
 `python check_ma200.py page` 產生 _site/index.html 現況頁(GitHub Pages)
 通知時機：
 1. 跌破 200MA（第 1 天）
@@ -619,6 +619,8 @@ def main():
     else:
         print(f"未知市場: {market}，可用: {', '.join(ALL_TARGETS.keys())}, all")
         sys.exit(1)
+    # 0050/00631L/TQQQ 只供現況頁報價，訊號只看策略指標
+    watchlist = [item for item in watchlist if "trade" in item]
 
     for item in watchlist:
         ticker = item["ticker"]
