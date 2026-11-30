@@ -1,9 +1,7 @@
 name: 現況頁
 
 on:
-  workflow_run:
-    workflows: ["美股 200MA Check", "台股 200MA Check"]
-    types: [completed]
+  # 由 181 主機 run.sh 跑完通知後以 workflow_dispatch 觸發
   workflow_dispatch:
 
 concurrency:

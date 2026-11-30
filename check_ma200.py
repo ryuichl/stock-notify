@@ -1,5 +1,5 @@
 """
-監控標的與均線的關係，在關鍵時刻建立 GitHub Issue 通知。
+監控標的與均線的關係，在關鍵時刻以 Slack 私訊通知（SLACK_BOT_TOKEN / SLACK_CHANNEL）。
 
 監控標的：QQQ、TQQQ、台股大盤加權指數(TAIEX)、0050、00631L
 `python check_ma200.py page` 產生 _site/index.html 現況頁(GitHub Pages)
@@ -18,7 +18,7 @@ import json
 import html
 import os
 from datetime import datetime, timezone, timedelta
-import subprocess
+import urllib.request
 from functools import lru_cache
 import yfinance as yf
 import pandas as pd
@@ -161,42 +161,17 @@ def get_status(ticker, name, early=False):
     }
 
 
-def issue_exists(title):
-    result = subprocess.run(
-        ["gh", "issue", "list", "--state", "all", "--limit", "500", "--json", "title", "--jq", ".[].title"],
-        capture_output=True, text=True, encoding="utf-8",
+def slack_dm(text):
+    req = urllib.request.Request(
+        "https://slack.com/api/chat.postMessage",
+        data=json.dumps({"channel": os.environ["SLACK_CHANNEL"], "text": text}).encode(),
+        headers={"Authorization": f"Bearer {os.environ['SLACK_BOT_TOKEN']}",
+                 "Content-Type": "application/json; charset=utf-8"},
     )
-    return title in result.stdout.splitlines()
-
-
-def close_old_issues(name, keep_titles):
-    """同標的有新通知時，關閉之前還開著的 Issue"""
-    result = subprocess.run(
-        ["gh", "issue", "list", "--state", "open", "--limit", "500", "--json", "number,title"],
-        capture_output=True, text=True, encoding="utf-8",
-    )
-    for issue in json.loads(result.stdout or "[]"):
-        if f" {name} " in issue["title"] and issue["title"] not in keep_titles:
-            subprocess.run(["gh", "issue", "close", str(issue["number"]), "--comment", "已有較新的通知，自動關閉"])
-            print(f"  已關閉舊 Issue #{issue['number']}: {issue['title']}")
-
-
-def create_issue(title, body):
-    """用 gh CLI 建立 GitHub Issue，並指派給 repo owner 以觸發 email 通知"""
-    if issue_exists(title):
-        print(f"  已有相同 Issue，略過: {title}")
-        return
-    cmd = [
-        "gh", "issue", "create",
-        "--title", title,
-        "--body", body,
-        "--assignee", "ryuichl",
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode == 0:
-        print(f"  Issue 已建立: {result.stdout.strip()}")
-    else:
-        print(f"  建立 Issue 失敗: {result.stderr}")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        res = json.load(r)
+    if not res.get("ok"):
+        raise RuntimeError(f"Slack 發送失敗: {res.get('error')}")
 
 
 def check_alerts(status, currency):
@@ -267,7 +242,7 @@ def check_alerts(status, currency):
                 "emoji": "🔻",
                 "event": f"跌破 2 年線 (504 日均線)",
                 "action": "金字塔買入訊號！考慮買入第一層倉位",
-                "extra_rows": f"| 2 年線 (504MA) | {currency}{status['ma504']:.2f} |\n| 距 2 年線 | {diff_504:+.2f}% |",
+                "extra_rows": f"2 年線 (504MA)：{currency}{status['ma504']:.2f}\n距 2 年線：{diff_504:+.2f}%",
             })
         elif not today_below_504 and yesterday_below_504:
             diff_504 = (status["close"] / status["ma504"] - 1) * 100
@@ -276,7 +251,7 @@ def check_alerts(status, currency):
                 "emoji": "↩️",
                 "event": f"漲回 2 年線 (504 日均線) 上方",
                 "action": "價格已回到 2 年線上方",
-                "extra_rows": f"| 2 年線 (504MA) | {currency}{status['ma504']:.2f} |\n| 距 2 年線 | {diff_504:+.2f}% |",
+                "extra_rows": f"2 年線 (504MA)：{currency}{status['ma504']:.2f}\n距 2 年線：{diff_504:+.2f}%",
             })
 
     # 6. 跌破 3 年線 (756MA) — 金字塔加碼訊號
@@ -290,7 +265,7 @@ def check_alerts(status, currency):
                 "emoji": "⬇️",
                 "event": f"跌破 3 年線 (756 日均線)",
                 "action": "金字塔加碼訊號！考慮買入剩餘全部倉位",
-                "extra_rows": f"| 3 年線 (756MA) | {currency}{status['ma756']:.2f} |\n| 距 3 年線 | {diff_756:+.2f}% |",
+                "extra_rows": f"3 年線 (756MA)：{currency}{status['ma756']:.2f}\n距 3 年線：{diff_756:+.2f}%",
             })
         elif not today_below_756 and yesterday_below_756:
             diff_756 = (status["close"] / status["ma756"] - 1) * 100
@@ -299,12 +274,12 @@ def check_alerts(status, currency):
                 "emoji": "↩️",
                 "event": f"漲回 3 年線 (756 日均線) 上方",
                 "action": "價格已回到 3 年線上方",
-                "extra_rows": f"| 3 年線 (756MA) | {currency}{status['ma756']:.2f} |\n| 距 3 年線 | {diff_756:+.2f}% |",
+                "extra_rows": f"3 年線 (756MA)：{currency}{status['ma756']:.2f}\n距 3 年線：{diff_756:+.2f}%",
             })
 
     # 7. 提前買回（5A）
-    early_rows = (f"| 50 日均線 | {currency}{status['ma50']:.2f} |\n"
-                  f"| 20 日年化波動 | {status['vol20'] * 100:.1f}%（門檻 25%） |")
+    early_rows = (f"50 日均線：{currency}{status['ma50']:.2f}\n"
+                  f"20 日年化波動：{status['vol20'] * 100:.1f}%（門檻 25%）")
     if status["early_buy"]:
         alerts.append({
             "title": f"🚀 {name} 提前買回 ({status['date']})",
@@ -593,41 +568,21 @@ def main():
             print("  無需通知，目前無觸發條件。")
             continue
 
-        last3_rows = "\n".join(
-            f"| {d} | {currency}{c:.2f} | {currency}{m:.2f} | {(c / m - 1) * 100:+.2f}% | {'上方' if c > m else '下方'} |"
-            for d, c, m in status["last3"]
-        )
-
+        side = "上方" if status["above"] else "下方"
+        last3 = "\n".join(f"  {d}  {currency}{c:,.2f}（距 200MA {(c / m - 1) * 100:+.2f}%）"
+                           for d, c, m in status["last3"])
+        parts = []
         for alert in alerts:
-            extra = alert.get("extra_rows", "")
-            if extra:
-                extra = "\n" + extra
-            body = f"""## {alert['emoji']} {name} — {alert['event']}
-
-| 項目 | 數值 |
-|------|------|
-| 日期 | {status['date']} |
-| {name} 收盤價 | {currency}{status['close']:.2f} |
-| 200 日均線 | {currency}{status['ma200']:.2f} |
-| 差距 | {status['diff_pct']:+.2f}% |
-| 連續天數 | {status['streak']} 天在{'上方' if status['above'] else '下方'} |{extra}
-
-### 近三日
-| 日期 | 收盤 | 200MA | 差距 | 位置 |
-|------|------|------|------|------|
-{last3_rows}
-
-### 建議動作
-{alert['action']}
-
----
-*此通知由 GitHub Actions 自動產生*
-"""
             print(f"  觸發通知: {alert['title']}")
-            create_issue(alert["title"], body)
+            extra = alert.get("extra_rows", "")
+            parts.append(f"*{alert['title']}*\n{alert['event']}\n" + (f"{extra}\n" if extra else "")
+                         + f"👉 {alert['action']}")
+        slack_dm("\n\n".join(parts) + f"""
 
-        close_old_issues(name, [a["title"] for a in alerts])
-
+{name} 收盤 {currency}{status['close']:,.2f}・200MA {currency}{status['ma200']:,.2f}（{status['diff_pct']:+.2f}%）・連續 {status['streak']} 天在{side}
+近三日：
+{last3}
+<https://ryuichl.github.io/stock-notify/|現況頁>""")
 
 if __name__ == "__main__":
     main()
