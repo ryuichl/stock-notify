@@ -10,7 +10,8 @@
 4. 連續 1~3 天高於 200MA
 5. 跌破 2 年線 (504MA) — 金字塔買入訊號
 6. 跌破 3 年線 (756MA) — 金字塔加碼訊號
-7. QQQ 提前買回（5A）：跌破 200MA 期間「20 日波動 < 25% 且收盤 > 50MA」連續 3 天成立 / 不成立（見 research/README.md）
+7. 提前買回：跌破 200MA 期間「20 日波動 < 25% 且收盤 > 50MA」連續 3 天成立 / 不成立（見 research/README.md）
+   QQQ 不成立時持有原型（5A）；台股不成立時回到分層抄底部位
 """
 
 import sys
@@ -33,7 +34,7 @@ ALL_TARGETS = {
     ],
     "tw": [
         {"ticker": "^TWII", "name": "台股大盤", "currency": "", "trade": "00631L.TW", "base": "0050.TW",
-         "market": "台股", "strategy": "分層抄底"},
+         "early": True, "layered": True, "market": "台股", "strategy": "分層抄底＋提前買回"},
         {"ticker": "0050.TW", "name": "0050", "currency": ""},
         {"ticker": "00631L.TW", "name": "00631L", "currency": ""},
     ],
@@ -197,7 +198,7 @@ def slack_dm(text):
         raise RuntimeError(f"Slack 發送失敗: {res.get('error')}")
 
 
-def check_alerts(status, currency):
+def check_alerts(status, currency, layered=False):
     """根據狀態產生通知列表"""
     name = status["name"]
     alerts = []
@@ -308,7 +309,8 @@ def check_alerts(status, currency):
             "title": f"🚀 {name} 提前買回 ({status['date']})",
             "emoji": "🚀",
             "event": "跌破 200MA 期間，20 日波動 < 25% 且站上 50MA 連續 3 天",
-            "action": "提前買回訊號！原型換回槓桿（若今天剛確認跌破 200MA，則續抱槓桿不換）",
+            "action": ("提前買回訊號！現金全部換成槓桿（若今天剛確認跌破 200MA，則續抱槓桿不賣）" if layered
+                       else "提前買回訊號！原型換回槓桿（若今天剛確認跌破 200MA，則續抱槓桿不換）"),
             "extra_rows": early_rows,
         })
     if status["early_cancel"]:
@@ -316,7 +318,8 @@ def check_alerts(status, currency):
             "title": f"↩️ {name} 取消提前買回 ({status['date']})",
             "emoji": "↩️",
             "event": "提前買回條件連續 3 天不成立",
-            "action": "槓桿換回原型",
+            "action": ("回到分層抄底部位：未破 2 年線→全部賣成現金；已破 2 年線→留槓桿 50%；已破 3 年線→續抱槓桿" if layered
+                       else "槓桿換回原型"),
             "extra_rows": early_rows,
         })
 
@@ -385,6 +388,7 @@ def render_chart(data, in_round, early, c, of, days=250):
 
 def render_market(item, by_ticker):
     early = item.get("early", False)
+    layered = item.get("layered", False)
     data = load_history(item["ticker"])
     masks = signal_masks(data, early)
     last = {k: (v[v].index[-1] if v.any() else None) for k, v in masks.items()}
@@ -400,17 +404,24 @@ def render_market(item, by_ticker):
     close, c = float(today["Close"]), item["currency"]
     lev, base = by_ticker[item["trade"]], by_ticker[item["base"]]
 
+    if hit("跌破 3 年線"):
+        tier = f"{lev['name']} 100%"
+    elif hit("跌破 2 年線"):
+        tier = f"{lev['name']} 50%＋現金 50%"
+    else:
+        tier = "現金 100%"
     if not now:
         hold, why = f"{lev['name']} 100%", "200MA 之上"
-    elif early:
-        hold, why = ((f"{lev['name']} 100%", "提前買回中") if early_on
-                     else (f"{base['name']} 100%", "跌破 200MA，等提前買回或站回 200MA"))
+    elif early_on:
+        hold, why = f"{lev['name']} 100%", "提前買回中"
+    elif early and not layered:
+        hold, why = f"{base['name']} 100%", "跌破 200MA，等提前買回或站回 200MA"
     elif hit("跌破 3 年線"):
-        hold, why = f"{lev['name']} 100%", "已跌破 3 年線，現金全數買入"
+        hold, why = tier, "已跌破 3 年線，現金全數買入"
     elif hit("跌破 2 年線"):
-        hold, why = f"{lev['name']} 50%＋現金 50%", "已跌破 2 年線，買入一半"
+        hold, why = tier, "已跌破 2 年線，買入一半" + ("，等提前買回補滿" if early else "")
     else:
-        hold, why = "現金 100%", "跌破 200MA，等 2 年線 / 3 年線"
+        hold, why = tier, "跌破 200MA，等提前買回或 2 年線 / 3 年線" if early else "跌破 200MA，等 2 年線 / 3 年線"
 
     above = data["above"]
     streak = int(above.groupby((above != above.shift()).cumsum()).cumcount().iloc[-1]) + 1
@@ -426,12 +437,12 @@ def render_market(item, by_ticker):
                      f"換回 {lev['name']}"))
     else:
         rows.append(("跌破 200MA", f"{c}{today['MA200']:,.2f}", gap(close, today["MA200"], item["ticker"]),
-                     f"換成 {base['name']}" if early else "賣成現金"))
+                     f"換成 {base['name']}" if early and not layered else "賣成現金"))
     if early:
         vol = float(today["VOL20"])
         cond = f"50MA {c}{today['MA50']:,.2f}・波動 {vol * 100:.0f}%（需 &lt; 25%）"
         if early_on:
-            rows.append(("取消提前買回", cond, "—", f"換回 {base['name']}"))
+            rows.append(("取消提前買回", cond, "—", f"回到 {tier}" if layered else f"換回 {base['name']}"))
         else:
             rows.append(("提前買回", cond, gap(close, today["MA50"], item["ticker"]),
                          f"換回 {lev['name']}" + ("" if now else "（僅跌破期間）")))
@@ -646,7 +657,7 @@ def main():
             diff_756 = (status['close'] / status['ma756'] - 1) * 100
             print(f"  3年線(756MA): {currency}{status['ma756']:.2f} ({diff_756:+.2f}%)")
 
-        alerts = check_alerts(status, currency)
+        alerts = check_alerts(status, currency, item.get("layered", False))
 
         if not alerts:
             print("  無需通知，目前無觸發條件。")
