@@ -168,6 +168,7 @@ def get_status(ticker, name, early=False):
         "diff_pct": diff_pct,
         "above": today_above,
         "yesterday_above": yesterday_above,
+        "trend": bool(confirmed(data["above"]).iloc[-2]),
         "streak": streak,
         "ma504": today_ma504,
         "ma756": today_ma756,
@@ -202,9 +203,19 @@ def check_alerts(status, currency, layered=False):
     """根據狀態產生通知列表"""
     name = status["name"]
     alerts = []
+    trend = status["trend"]
+
+    # 0. 確認前就回到原趨勢那側：觀察取消，不是新的穿越
+    if status["above"] != status["yesterday_above"] and status["above"] == trend:
+        alerts.append({
+            "title": f"↩️ {name} {'站回' if trend else '跌回'} 200MA {'上方' if trend else '下方'} ({status['date']})",
+            "emoji": "↩️",
+            "event": f"{'跌破' if trend else '站上'} 200MA 未連續 3 天，趨勢未轉換",
+            "action": f"觀察取消，維持{'站上' if trend else '跌破'} 200MA 的部位",
+        })
 
     # 1. 今天跌破 200MA
-    if status["yesterday_above"] and not status["above"]:
+    if status["yesterday_above"] and not status["above"] and trend:
         alerts.append({
             "title": f"⚠️ {name} 跌破 200MA ({status['date']})",
             "emoji": "⚠️",
@@ -213,7 +224,7 @@ def check_alerts(status, currency, layered=False):
         })
 
     # 2. 連續 1~3 天低於 200MA
-    if not status["above"] and 1 <= status["streak"] <= 3:
+    if not status["above"] and trend and 1 <= status["streak"] <= 3:
         labels = {1: "第 1 天", 2: "第 2 天", 3: "第 3 天 ✅ 確認"}
         urgency = {1: "🟡", 2: "🟠", 3: "🔴"}
         action_map = {
@@ -230,7 +241,7 @@ def check_alerts(status, currency, layered=False):
             })
 
     # 3. 今天漲回 200MA
-    if not status["yesterday_above"] and status["above"]:
+    if not status["yesterday_above"] and status["above"] and not trend:
         alerts.append({
             "title": f"📈 {name} 漲回 200MA ({status['date']})",
             "emoji": "📈",
@@ -239,7 +250,7 @@ def check_alerts(status, currency, layered=False):
         })
 
     # 4. 連續 1~3 天高於 200MA
-    if status["above"] and 1 <= status["streak"] <= 3:
+    if status["above"] and not trend and 1 <= status["streak"] <= 3:
         labels = {1: "第 1 天", 2: "第 2 天", 3: "第 3 天 ✅ 確認"}
         urgency = {1: "📈", 2: "📊", 3: "🟢"}
         action_map = {
